@@ -2330,10 +2330,19 @@ async function ensureGhReady(context) {
     throw new Error(`${context} requires gh CLI. Install it from https://cli.github.com/.`);
   }
 
-  const auth = await commandAvailable("gh", ["auth", "status"]);
-  if (!auth.available) {
-    throw new Error(`${context} requires GitHub authentication. Run \`gh auth login\` first.`);
+  let auth = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    auth = await commandAvailable(ghVersion.command, ["auth", "status"]);
+    if (auth.available) {
+      return;
+    }
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** attempt)));
+    }
   }
+
+  const detail = auth?.stderr || auth?.stdout || "gh auth status failed";
+  throw new Error(`${context} requires GitHub authentication after 3 attempts. ${detail}`);
 }
 
 async function acquireGitHubClaimLock({ config, args, artifact, runner }) {
