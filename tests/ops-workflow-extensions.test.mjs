@@ -77,7 +77,21 @@ async function installFakeGh(cwd) {
     `#!/bin/sh
 printf '%s\\n' "$*" >> "$GH_LOG"
 if [ "$1" = "--version" ]; then echo "gh version 2.0.0"; exit 0; fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ]; then exit 0; fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  if [ "$GH_AUTH_STATUS_FAIL_TWICE" = "1" ]; then
+    if [ ! -f "$GH_LOG.auth-failed-1" ]; then
+      : > "$GH_LOG.auth-failed-1"
+      echo "transient auth failure" >&2
+      exit 1
+    fi
+    if [ ! -f "$GH_LOG.auth-failed-2" ]; then
+      : > "$GH_LOG.auth-failed-2"
+      echo "transient auth failure" >&2
+      exit 1
+    fi
+  fi
+  exit 0
+fi
 if [ "$1" = "project" ] && [ "$2" = "view" ]; then echo '{"id":"PVT_fake_project"}'; exit 0; fi
 if [ "$1" = "project" ] && [ "$2" = "field-list" ]; then echo '{"fields":[{"id":"stage-field","name":"Execution Stage","options":[{"id":"afk-option","name":"AFK In Progress"}],"type":"ProjectV2SingleSelectField"},{"id":"lane-field","name":"Execution Lane","options":[{"id":"execution-option","name":"Execution"}],"type":"ProjectV2SingleSelectField"},{"id":"last-plan-field","name":"Last Scheduler Plan","type":"ProjectV2Field"},{"id":"dispatch-id-field","name":"Dispatch ID","type":"ProjectV2Field"},{"id":"runner-field","name":"Runner","type":"ProjectV2Field"}]}'; exit 0; fi
 if [ "$1" = "project" ] && [ "$2" = "item-edit" ]; then exit 0; fi
@@ -106,7 +120,19 @@ if "%1"=="--version" (
   echo gh version 2.0.0
   exit /b 0
 )
-if "%1"=="auth" if "%2"=="status" exit /b 0
+if "%1"=="auth" if "%2"=="status" (
+  if "%GH_AUTH_STATUS_FAIL_TWICE%"=="1" (
+    if not exist "%GH_LOG%.auth-failed-1" (
+      type nul > "%GH_LOG%.auth-failed-1"
+      goto auth_status_failure
+    )
+    if not exist "%GH_LOG%.auth-failed-2" (
+      type nul > "%GH_LOG%.auth-failed-2"
+      goto auth_status_failure
+    )
+  )
+  exit /b 0
+)
 if "%1"=="project" if "%2"=="view" (
   echo {"id":"PVT_fake_project"}
   exit /b 0
@@ -162,6 +188,10 @@ if "%1"=="api" if "%2"=="graphql" (
   exit /b 0
 )
 exit /b 0
+
+:auth_status_failure
+echo transient auth failure 1>&2
+exit /b 1
 `,
     "utf8",
   );
@@ -1526,6 +1556,30 @@ test("claim-locks reports remote GitHub lock refs and deletes only orphaned refs
   assert.deepEqual(applyReport.actions.deleted_refs, ["refs/heads/autopocock-locks/dispatch-orphan-lock"]);
   assert.match(ghLog, /api -X DELETE repos\/nithingm\/AutoPocock\/git\/refs\/heads\/autopocock-locks\/dispatch-orphan-lock/);
   assert.doesNotMatch(ghLog, /DELETE repos\/nithingm\/AutoPocock\/git\/refs\/heads\/autopocock-locks\/dispatch-active-lock/);
+});
+
+test("claim-locks retries a transient GitHub authentication check", async () => {
+  const cwd = await makeWorkspace({
+    github: {
+      owner: "nithingm",
+      repo: "AutoPocock",
+      projectNumber: "1",
+    },
+  });
+  const fakeGh = await installFakeGh(cwd);
+
+  const result = await runOps(cwd, ["claim-locks", "--json"], {
+    env: {
+      ...fakeGh.env,
+      GH_AUTH_STATUS_FAIL_TWICE: "1",
+    },
+  });
+  const ghLog = await readFile(fakeGh.logPath, "utf8");
+  const authChecks = ghLog.match(/^auth status$/gm) || [];
+
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(authChecks.length, 3);
+  assert.equal(JSON.parse(result.stdout).repository.name, "nithingm/AutoPocock");
 });
 
 test("reclaim-expired --apply-tracker clears expired runner leases from the GitHub Project", async () => {
